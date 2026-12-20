@@ -30,6 +30,33 @@ CPU libx265, CRF 23, preset `faster`, AAC 160k, subtitles copied with
 `srt` then `none` fallback (some subtitle formats cannot be copied into
 Matroska). Local temp file first, then copied to the NAS share.
 
+## Quick install (Debian/Ubuntu)
+
+One command, CasaOS-style — installs Python, downloads KirraEncode to
+`/opt/kirraencode`, creates a systemd service and starts it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/raslmahmud/kirraencode/main/install.sh | sudo bash
+```
+
+Then open `http://<host>:8765/` on your LAN.
+
+Options: `--with-docker` / `--no-docker`, `--branch NAME`, `--dry-run`
+(print actions, change nothing), `--uninstall` (add `--purge` to also
+delete `/opt/kirraencode`). Re-running the installer updates in place and
+preserves `config.json` and state.
+
+Manual install:
+
+```bash
+git clone https://github.com/raslmahmud/kirraencode.git
+cd kirraencode
+cp config.example.json config.json   # edit as needed
+python3 app.py                       # http://localhost:8765/
+```
+
+> LAN only: no login in v1 — never port-forward port 8765.
+
 ## Quick start
 
 ```sh
