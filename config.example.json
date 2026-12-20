@@ -3,22 +3,34 @@
     {
       "name": "Worker 1 - Priority TV",
       "host": "192.168.1.10",
-      "log_cmd": "ssh -o BatchMode=yes user@192.168.1.10 'tail -n 2000 /path/to/tv-x265.log'"
+      "log_cmd": "ssh -o BatchMode=yes user@192.168.1.10 'tail -n 2000 /path/to/tv-x265.log'",
+      "start_cmd": "ssh -o BatchMode=yes user@192.168.1.10 'nohup bash /path/to/worker.sh run >/tmp/worker.out 2>&1 &'",
+      "stop_cmd": "ssh -o BatchMode=yes user@192.168.1.10 'pkill -f worker.sh; sleep 2; pkill -x ffmpeg; true'",
+      "restart_cmd": "ssh -o BatchMode=yes user@192.168.1.10 'pkill -f worker.sh; sleep 2; pkill -x ffmpeg; true' && ssh -o BatchMode=yes user@192.168.1.10 'nohup bash /path/to/worker.sh run >/tmp/worker.out 2>&1 &'"
     },
     {
       "name": "Worker 2 - Other TV",
       "host": "192.168.1.11",
-      "log_cmd": "ssh -o BatchMode=yes user@192.168.1.11 'tail -n 2000 /path/to/tv-x265.log'"
+      "log_cmd": "ssh -o BatchMode=yes user@192.168.1.11 'tail -n 2000 /path/to/tv-x265.log'",
+      "start_cmd": "ssh -o BatchMode=yes user@192.168.1.11 'nohup bash /path/to/worker.sh run >/tmp/worker.out 2>&1 &'",
+      "stop_cmd": "ssh -o BatchMode=yes user@192.168.1.11 'pkill -f worker.sh; sleep 2; pkill -x ffmpeg; true'",
+      "restart_cmd": "ssh -o BatchMode=yes user@192.168.1.11 'pkill -f worker.sh; sleep 2; pkill -x ffmpeg; true' && ssh -o BatchMode=yes user@192.168.1.11 'nohup bash /path/to/worker.sh run >/tmp/worker.out 2>&1 &'"
     },
     {
       "name": "Worker 3 - Movies",
       "host": "192.168.1.12",
-      "log_cmd": "ssh -o BatchMode=yes user@192.168.1.12 'tail -n 2000 /path/to/movie-x265.log'"
+      "log_cmd": "ssh -o BatchMode=yes user@192.168.1.12 'tail -n 2000 /path/to/movie-x265.log'",
+      "start_cmd": "ssh -o BatchMode=yes user@192.168.1.12 'nohup bash /path/to/worker.sh run >/tmp/worker.out 2>&1 &'",
+      "stop_cmd": "ssh -o BatchMode=yes user@192.168.1.12 'pkill -f worker.sh; sleep 2; pkill -x ffmpeg; true'",
+      "restart_cmd": "ssh -o BatchMode=yes user@192.168.1.12 'pkill -f worker.sh; sleep 2; pkill -x ffmpeg; true' && ssh -o BatchMode=yes user@192.168.1.12 'nohup bash /path/to/worker.sh run >/tmp/worker.out 2>&1 &'"
     },
     {
       "name": "Worker 3 - Movie Inbox",
       "host": "192.168.1.12",
-      "log_cmd": "ssh -o BatchMode=yes user@192.168.1.12 'tail -n 500 /path/to/movie-inbox.log'"
+      "log_cmd": "ssh -o BatchMode=yes user@192.168.1.12 'tail -n 500 /path/to/movie-inbox.log'",
+      "start_cmd": "ssh -o BatchMode=yes user@192.168.1.12 'nohup bash /path/to/worker.sh run >/tmp/worker.out 2>&1 &'",
+      "stop_cmd": "ssh -o BatchMode=yes user@192.168.1.12 'pkill -f worker.sh; sleep 2; pkill -x ffmpeg; true'",
+      "restart_cmd": "ssh -o BatchMode=yes user@192.168.1.12 'pkill -f worker.sh; sleep 2; pkill -x ffmpeg; true' && ssh -o BatchMode=yes user@192.168.1.12 'nohup bash /path/to/worker.sh run >/tmp/worker.out 2>&1 &'"
     }
   ]
 }

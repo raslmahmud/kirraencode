@@ -37,7 +37,12 @@ Python 3 standard library only. Workers need `ffmpeg` with `libx265`,
 
 ## Layout
 
-- `app.py` - dashboard (read-only MVP: current file, done/fail/skip, space saved)
+- `app.py` - dashboard (current file, done/fail/skip, space saved, optional
+  start/stop/restart controls per worker via `start_cmd`/`stop_cmd`/
+  `restart_cmd` in config.json)
+
+> **Warning:** controls have no login. Trusted LAN only - never port-forward
+> this dashboard.
 - `scripts/` - the worker scripts that run on each machine
   - `tvworker.sh` - priority TV shows, one box
   - `tvworker-other.sh` - remaining TV shows, Proxmox LXC
@@ -65,7 +70,7 @@ Or inside an existing Debian/Ubuntu container: `bash lxc/install-in-lxc.sh`.
 
 ## Roadmap
 
-- [ ] Start/stop workers from the dashboard
+- [x] Start/stop/restart workers from the dashboard
 - [ ] Folder assignment editor with overlap checking
 - [ ] Preset editor (CRF / preset / audio bitrate)
 - [ ] Per-file progress from ffmpeg stats

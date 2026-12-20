@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """KirraEncode - safe multi-box x265 encoding dashboard.
 
-Read-only MVP: shows each worker's current file and done/fail/skip counts
-by reading worker logs over SSH. The bash scripts stay the encoding engine;
-this GUI only displays. Python standard library only, no dependencies.
+Shows each worker's current file and done/fail/skip counts by reading
+worker logs over SSH, with optional start/stop/restart controls per worker
+(configured as shell commands, typically ssh). The bash scripts stay the
+encoding engine. Python standard library only, no dependencies.
+
+WARNING: controls have no login. Run on a trusted LAN only, never
+port-forward this dashboard.
 
 Usage:
   python3 app.py [--config config.json] [--port 8765] [--demo]
@@ -18,7 +22,7 @@ DEMO_WORKERS = [
     {"name": "hub5 - Priority TV", "host": "demo", "status": "encoding",
      "current": "Example Show/S01E04.mkv", "done": 42, "fail": 0, "skip": 7,
      "saved_bytes": 18_400_000_000,
-     "recent": ["DONE Example Show/S01E03.mkv", "START Example Show/S01E04.mkv"]},
+     "recent": ["DONE Example Show/S01E03.mkv", "START Example Show/S01E04.mkv"], "controls": ["stop", "restart"]},
     {"name": "LXC 112 - Non-priority TV", "host": "demo", "status": "encoding",
      "current": "Arabian Nights/S01E02.mkv", "done": 18, "fail": 1, "skip": 3,
      "saved_bytes": 6_200_000_000,
@@ -62,6 +66,13 @@ def parse_log(text):
     return {"current": current, "done": done, "fail": fail, "skip": skip,
             "saved_bytes": saved, "recent": recent[-8:]}
 
+def public_worker(w, info):
+    out = {k: v for k, v in w.items() if not k.endswith("_cmd")}
+    out.update(info)
+    out["controls"] = [a for a in ("start", "stop", "restart")
+                       if w.get(a + "_cmd")]
+    return out
+
 def fetch_worker(w):
     """Read a worker log. w['log_cmd'] is a shell command run locally
     (typically an ssh command) that prints the log tail."""
@@ -69,15 +80,34 @@ def fetch_worker(w):
         out = subprocess.run(w["log_cmd"], shell=True, capture_output=True,
                              text=True, timeout=20)
         if out.returncode != 0:
-            return {**w, "status": "unreachable", "current": None,
+            return public_worker(w, {"status": "unreachable", "current": None,
                     "done": 0, "fail": 0, "skip": 0, "saved_bytes": 0,
-                    "recent": [(out.stderr or "log command failed").strip()[-200:]]}
+                    "recent": [(out.stderr or "log command failed").strip()[-200:]]})
         info = parse_log(out.stdout)
         status = "encoding" if info["current"] else "idle / finished"
-        return {**w, "status": status, **info}
+        return public_worker(w, {"status": status, **info})
     except Exception as e:  # noqa: BLE001 - dashboard must not crash
-        return {**w, "status": "error", "current": None, "done": 0,
-                "fail": 0, "skip": 0, "saved_bytes": 0, "recent": [str(e)]}
+        return public_worker(w, {"status": "error", "current": None, "done": 0,
+                "fail": 0, "skip": 0, "saved_bytes": 0, "recent": [str(e)]})
+
+def run_control(index, action):
+    if Handler.demo:
+        return {"ok": True, "message": f"demo: {action} worker {index} (simulated)"}
+    if action not in ("start", "stop", "restart"):
+        return {"ok": False, "message": "unknown action"}
+    if not (0 <= index < len(Handler.workers_cfg)):
+        return {"ok": False, "message": "unknown worker"}
+    cmd = Handler.workers_cfg[index].get(action + "_cmd")
+    if not cmd:
+        return {"ok": False, "message": f"no {action}_cmd configured for this worker"}
+    try:
+        out = subprocess.run(cmd, shell=True, capture_output=True,
+                             text=True, timeout=60)
+        msg = (out.stdout + out.stderr).strip()[-300:]
+        return {"ok": out.returncode == 0,
+                "message": msg or f"{action} sent"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "message": str(e)}
 
 def human(n):
     for unit in ("B", "KB", "MB", "GB", "TB"):
@@ -105,6 +135,9 @@ h1{margin:0 0 4px} .sub{opacity:.7;margin-bottom:20px}
 pre{white-space:pre-wrap;word-break:break-all;font-size:.72rem;opacity:.75;
  border-top:1px solid color-mix(in srgb,currentColor 15%,transparent);padding-top:10px}
 button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:8px 16px;cursor:pointer}
+.controls{display:flex;gap:8px;margin-top:12px}
+.controls button{background:transparent;color:var(--accent);border:1px solid var(--accent);padding:6px 14px}
+.controls button:disabled{opacity:.4;cursor:wait}
 </style></head><body>
 <h1>KirraEncode</h1>
 <div class="sub">Safe multi-box x265 encoding &middot; originals untouched &middot;
@@ -114,7 +147,7 @@ button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:8p
 async function load(){
   const r = await fetch('/api/workers'); const data = await r.json();
   document.getElementById('when').textContent = 'updated ' + new Date().toLocaleTimeString();
-  document.getElementById('grid').innerHTML = data.map(w => `
+  document.getElementById('grid').innerHTML = data.map((w,i) => `
    <div class="card"><h2>${w.name}</h2><div class="status">${w.status}</div>
    <div class="current">${w.current ? 'Encoding: ' + w.current : 'No file in progress'}</div>
    <div class="nums">
@@ -123,6 +156,16 @@ async function load(){
      <div><b>${w.skip}</b><span>skipped</span></div>
      <div><b>${w.saved}</b><span>saved</span></div>
    </div><pre>${(w.recent||[]).join('\\n')}</pre></div>`).join('');
+}
+async function control(i, action, btn){
+  if(!confirm(action + ' this worker?')) return;
+  btn.disabled = true; btn.textContent = 'Working...';
+  try{
+    const r = await fetch(`/api/workers/${i}/${action}`, {method:'POST'});
+    const d = await r.json();
+    alert(d.message || (d.ok ? 'Done' : 'Failed'));
+  }catch(e){ alert('Request failed: ' + e); }
+  load();
 }
 load(); setInterval(load, 30000);
 </script></body></html>"""
@@ -133,6 +176,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+    def do_POST(self):
+        m = re.fullmatch(r"/api/workers/(\d+)/(start|stop|restart)", self.path)
+        if not m:
+            self.send_response(404); body = b"not found"
+        else:
+            result = run_control(int(m.group(1)), m.group(2))
+            body = json.dumps(result).encode()
+            self.send_response(200 if result["ok"] else 400)
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_GET(self):
         if self.path == "/api/workers":
