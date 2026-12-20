@@ -120,6 +120,7 @@ PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>KirraEncode</title>
+<link rel="icon" type="image/webp" href="/icon.webp">
 <style>
 :root{color-scheme:light dark;--accent:#7c3aed}
 body{font-family:system-ui,sans-serif;margin:0;padding:20px;max-width:1100px;margin-inline:auto}
@@ -139,7 +140,7 @@ button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:8p
 .controls button{background:transparent;color:var(--accent);border:1px solid var(--accent);padding:6px 14px}
 .controls button:disabled{opacity:.4;cursor:wait}
 </style></head><body>
-<h1>KirraEncode</h1>
+<h1><img src="/icon.webp" alt="" width="44" height="44" style="vertical-align:-10px;border-radius:10px"> KirraEncode</h1>
 <div class="sub">Safe multi-box x265 encoding &middot; originals untouched &middot;
 <span id="when"></span> <button onclick="load()">Refresh</button></div>
 <div class="grid" id="grid">Loading&hellip;</div>
@@ -203,6 +204,15 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps(payload).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+        elif self.path == "/icon.webp":
+            icon = ROOT / "assets" / "icon.webp"
+            if icon.exists():
+                body = icon.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/webp")
+                self.send_header("Cache-Control", "public, max-age=86400")
+            else:
+                self.send_response(404); body = b"not found"
         elif self.path in ("/", "/index.html"):
             body = PAGE.encode()
             self.send_response(200)

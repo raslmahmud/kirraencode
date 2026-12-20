@@ -1,5 +1,7 @@
 # KirraEncode
 
+<p align="center"><img src="assets/icon-192.png" width="128" alt="KirraEncode icon"></p>
+
 Safe multi-box x265 encoding for home labs. Plain ffmpeg scripts do the
 encoding on each machine; a small web dashboard shows every worker in one
 place. No database, no agents to install on workers, no replacing originals.
