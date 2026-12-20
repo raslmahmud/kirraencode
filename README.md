@@ -6,6 +6,10 @@ Safe multi-box x265 encoding for home labs. Plain ffmpeg scripts do the
 encoding on each machine; a small web dashboard shows every worker in one
 place. No database, no agents to install on workers, no replacing originals.
 
+## Screenshot
+
+![KirraEncode dashboard (demo data)](docs/screenshot-dashboard.png)
+
 Born from a real setup: several home-lab machines splitting a large TV library plus movies, each owning whole
 folders with no overlap.
 
