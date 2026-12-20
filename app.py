@@ -19,18 +19,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 DEMO_WORKERS = [
-    {"name": "hub5 - Priority TV", "host": "demo", "status": "encoding",
+    {"name": "Worker 1 - Priority TV", "host": "demo", "status": "encoding",
      "current": "Example Show/S01E04.mkv", "done": 42, "fail": 0, "skip": 7,
      "saved_bytes": 18_400_000_000,
      "recent": ["DONE Example Show/S01E03.mkv", "START Example Show/S01E04.mkv"], "controls": ["stop", "restart"]},
-    {"name": "LXC 112 - Non-priority TV", "host": "demo", "status": "encoding",
-     "current": "Arabian Nights/S01E02.mkv", "done": 18, "fail": 1, "skip": 3,
+    {"name": "Worker 2 - Other TV", "host": "demo", "status": "encoding",
+     "current": "Example Series/S01E02.mkv", "done": 18, "fail": 1, "skip": 3,
      "saved_bytes": 6_200_000_000,
-     "recent": ["DONE Arabian Nights/S01E01.mkv", "START Arabian Nights/S01E02.mkv"]},
-    {"name": "hub6 - Movie-Database", "host": "demo", "status": "encoding",
-     "current": "Despicable Me 3 (2017).mkv", "done": 5, "fail": 0, "skip": 11,
+     "recent": ["DONE Example Series/S01E01.mkv", "START Example Series/S01E02.mkv"]},
+    {"name": "Worker 3 - Movies", "host": "demo", "status": "encoding",
+     "current": "Example Movie (2020).mkv", "done": 5, "fail": 0, "skip": 11,
      "saved_bytes": 4_900_000_000,
-     "recent": ["SKIP-HEVC Enola.Holmes.2020.mkv", "START Despicable Me 3 (2017).mkv"]},
+     "recent": ["SKIP-HEVC Example.Movie.2020.mkv", "START Example Movie (2020).mkv"]},
 ]
 
 def parse_log(text):
