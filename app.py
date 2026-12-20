@@ -155,13 +155,15 @@ async function load(){
      <div><b>${w.fail}</b><span>failed</span></div>
      <div><b>${w.skip}</b><span>skipped</span></div>
      <div><b>${w.saved}</b><span>saved</span></div>
-   </div><pre>${(w.recent||[]).join('\\n')}</pre></div>`).join('');
+   </div>
+   ${(w.controls&&w.controls.length)?`<div class="controls">${w.controls.map(a=>`<button onclick="control(${i},'${a}',this)">${a[0].toUpperCase()+a.slice(1)}</button>`).join('')}</div>`:''}
+   <pre>${(w.recent||[]).join('\\n')}</pre></div>`).join('');
 }
 async function control(i, action, btn){
   if(!confirm(action + ' this worker?')) return;
   btn.disabled = true; btn.textContent = 'Working...';
   try{
-    const r = await fetch(`/api/workers/${i}/${action}`, {method:'POST'});
+    const r = await fetch(`/api/workers/${i}/${action}`, {method:'POST', headers:{'X-KirraEncode':'1'}});
     const d = await r.json();
     alert(d.message || (d.ok ? 'Done' : 'Failed'));
   }catch(e){ alert('Request failed: ' + e); }
@@ -179,7 +181,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         m = re.fullmatch(r"/api/workers/(\d+)/(start|stop|restart)", self.path)
-        if not m:
+        if self.headers.get("X-KirraEncode") != "1":
+            # Blocks cross-site form/fetch posts from other websites to the
+            # LAN dashboard; the dashboard's own buttons send this header.
+            self.send_response(403); body = b"missing X-KirraEncode header"
+        elif not m:
             self.send_response(404); body = b"not found"
         else:
             result = run_control(int(m.group(1)), m.group(2))
