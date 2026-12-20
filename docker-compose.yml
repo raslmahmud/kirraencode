@@ -1,0 +1,12 @@
+services:
+  kirraencode:
+    build: .
+    container_name: kirraencode
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    volumes:
+      - ./config.json:/app/config.json:ro
+      # SSH key used to read worker logs (read-only):
+      - ~/.ssh/id_ed25519:/app/.ssh/id_ed25519:ro
+      - ~/.ssh/known_hosts:/app/.ssh/known_hosts:ro

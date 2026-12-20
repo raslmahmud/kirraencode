@@ -1,0 +1,77 @@
+# KirraEncode
+
+Safe multi-box x265 encoding for home labs. Plain ffmpeg scripts do the
+encoding on each machine; a small web dashboard shows every worker in one
+place. No database, no agents to install on workers, no replacing originals.
+
+Born from a real setup: several home-lab machines splitting a large TV library plus movies, each owning whole
+folders with no overlap.
+
+## Principles
+
+- **Originals untouched.** Output goes to a separate `-x265` folder with the
+  same structure. Nothing is deleted or replaced in place.
+- **Split by folder, never overlap.** Each worker owns whole shows/folders.
+- **Skip what's done.** Already-HEVC and already-finished files are skipped,
+  so restarting a worker is always safe.
+- **Main files only.** Samples, trailers and extras are ignored.
+- **Scripts are the engine.** The GUI only displays and (later) controls;
+  if the GUI dies, encoding continues.
+
+## Encoding settings
+
+CPU libx265, CRF 23, preset `faster`, AAC 160k, subtitles copied with
+`srt` then `none` fallback (some subtitle formats cannot be copied into
+Matroska). Local temp file first, then copied to the NAS share.
+
+## Quick start
+
+```sh
+python3 app.py --demo          # sample data, no workers needed
+cp config.example.json config.json   # edit worker names / SSH log commands
+python3 app.py                 # http://localhost:8765/
+```
+
+Python 3 standard library only. Workers need `ffmpeg` with `libx265`,
+`ffprobe`, `flock`, and SSH key access from the dashboard host.
+
+## Layout
+
+- `app.py` - dashboard (read-only MVP: current file, done/fail/skip, space saved)
+- `scripts/` - the worker scripts that run on each machine
+  - `tvworker.sh` - priority TV shows, one box
+  - `tvworker-other.sh` - remaining TV shows, Proxmox LXC
+  - `movieworker.sh` - Movie-Database then Movies, FygoOS NAS
+  - `movie-inbox.sh` - drop-folder: legally obtained movies dropped in
+    `Movie-Inbox` are compressed into `Movies-x265/<name>/` for Jellyfin,
+    originals moved to `Movie-Inbox/processed/`
+
+## Docker
+
+```sh
+cp config.example.json config.json   # edit workers
+docker compose up -d --build         # http://localhost:8765/
+```
+
+## Proxmox LXC
+
+On the Proxmox host, from this folder:
+
+```sh
+bash lxc/create-proxmox-lxc.sh        # creates CT 120, 1 core / 512 MB
+```
+
+Or inside an existing Debian/Ubuntu container: `bash lxc/install-in-lxc.sh`.
+
+## Roadmap
+
+- [ ] Start/stop workers from the dashboard
+- [ ] Folder assignment editor with overlap checking
+- [ ] Preset editor (CRF / preset / audio bitrate)
+- [ ] Per-file progress from ffmpeg stats
+- [ ] Jellyfin library rescan trigger after inbox jobs
+- [x] Docker image and Proxmox LXC installer
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

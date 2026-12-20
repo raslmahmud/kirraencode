@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""KirraEncode - safe multi-box x265 encoding dashboard.
+
+Read-only MVP: shows each worker's current file and done/fail/skip counts
+by reading worker logs over SSH. The bash scripts stay the encoding engine;
+this GUI only displays. Python standard library only, no dependencies.
+
+Usage:
+  python3 app.py [--config config.json] [--port 8765] [--demo]
+"""
+import argparse, json, re, subprocess, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+
+DEMO_WORKERS = [
+    {"name": "hub5 - Priority TV", "host": "demo", "status": "encoding",
+     "current": "Example Show/S01E04.mkv", "done": 42, "fail": 0, "skip": 7,
+     "saved_bytes": 18_400_000_000,
+     "recent": ["DONE Example Show/S01E03.mkv", "START Example Show/S01E04.mkv"]},
+    {"name": "LXC 112 - Non-priority TV", "host": "demo", "status": "encoding",
+     "current": "Arabian Nights/S01E02.mkv", "done": 18, "fail": 1, "skip": 3,
+     "saved_bytes": 6_200_000_000,
+     "recent": ["DONE Arabian Nights/S01E01.mkv", "START Arabian Nights/S01E02.mkv"]},
+    {"name": "hub6 - Movie-Database", "host": "demo", "status": "encoding",
+     "current": "Despicable Me 3 (2017).mkv", "done": 5, "fail": 0, "skip": 11,
+     "saved_bytes": 4_900_000_000,
+     "recent": ["SKIP-HEVC Enola.Holmes.2020.mkv", "START Despicable Me 3 (2017).mkv"]},
+]
+
+def parse_log(text):
+    done = fail = skip = saved = 0
+    current = None
+    sizes = {}
+    recent = []
+    for line in text.splitlines():
+        m = re.search(r"START .*? (\S.*?)(?: codec=| size=|$)", line)
+        if line.startswith("START ") or " START " in line:
+            sm = re.search(r"size=(\d+)", line)
+            path = re.sub(r"^START \d{4}-\d\d-\d\d \d\d:\d\d:\d\d ", "", line)
+            path = re.sub(r" codec=.*$", "", path)
+            current = path
+            if sm:
+                sizes[path] = int(sm.group(1))
+        elif line.startswith("DONE "):
+            done += 1
+            nm = re.search(r"newsize=(\d+)", line)
+            path = re.sub(r"^DONE \d{4}-\d\d-\d\d \d\d:\d\d:\d\d ", "", line)
+            path = re.sub(r" newsize=.*$", "", path)
+            path = path.split(" -> ")[0]
+            if nm and path in sizes:
+                saved += max(0, sizes[path] - int(nm.group(1)))
+            if current and path in current:
+                current = None
+        elif line.startswith("FAIL"):
+            fail += 1
+        elif line.startswith("SKIP"):
+            skip += 1
+        if line.strip():
+            recent.append(line.strip())
+    return {"current": current, "done": done, "fail": fail, "skip": skip,
+            "saved_bytes": saved, "recent": recent[-8:]}
+
+def fetch_worker(w):
+    """Read a worker log. w['log_cmd'] is a shell command run locally
+    (typically an ssh command) that prints the log tail."""
+    try:
+        out = subprocess.run(w["log_cmd"], shell=True, capture_output=True,
+                             text=True, timeout=20)
+        if out.returncode != 0:
+            return {**w, "status": "unreachable", "current": None,
+                    "done": 0, "fail": 0, "skip": 0, "saved_bytes": 0,
+                    "recent": [(out.stderr or "log command failed").strip()[-200:]]}
+        info = parse_log(out.stdout)
+        status = "encoding" if info["current"] else "idle / finished"
+        return {**w, "status": status, **info}
+    except Exception as e:  # noqa: BLE001 - dashboard must not crash
+        return {**w, "status": "error", "current": None, "done": 0,
+                "fail": 0, "skip": 0, "saved_bytes": 0, "recent": [str(e)]}
+
+def human(n):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1024:
+            return f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} PB"
+
+PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KirraEncode</title>
+<style>
+:root{color-scheme:light dark;--accent:#7c3aed}
+body{font-family:system-ui,sans-serif;margin:0;padding:20px;max-width:1100px;margin-inline:auto}
+h1{margin:0 0 4px} .sub{opacity:.7;margin-bottom:20px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.card{border:1px solid color-mix(in srgb,currentColor 20%,transparent);border-radius:14px;padding:16px}
+.card h2{margin:0 0 2px;font-size:1.05rem}
+.status{font-weight:600;color:var(--accent)}
+.current{word-break:break-all;opacity:.85;margin:10px 0;min-height:2.4em}
+.nums{display:flex;gap:16px;flex-wrap:wrap}
+.nums b{font-size:1.3rem;display:block}
+.nums span{opacity:.65;font-size:.8rem}
+pre{white-space:pre-wrap;word-break:break-all;font-size:.72rem;opacity:.75;
+ border-top:1px solid color-mix(in srgb,currentColor 15%,transparent);padding-top:10px}
+button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:8px 16px;cursor:pointer}
+</style></head><body>
+<h1>KirraEncode</h1>
+<div class="sub">Safe multi-box x265 encoding &middot; originals untouched &middot;
+<span id="when"></span> <button onclick="load()">Refresh</button></div>
+<div class="grid" id="grid">Loading&hellip;</div>
+<script>
+async function load(){
+  const r = await fetch('/api/workers'); const data = await r.json();
+  document.getElementById('when').textContent = 'updated ' + new Date().toLocaleTimeString();
+  document.getElementById('grid').innerHTML = data.map(w => `
+   <div class="card"><h2>${w.name}</h2><div class="status">${w.status}</div>
+   <div class="current">${w.current ? 'Encoding: ' + w.current : 'No file in progress'}</div>
+   <div class="nums">
+     <div><b>${w.done}</b><span>done</span></div>
+     <div><b>${w.fail}</b><span>failed</span></div>
+     <div><b>${w.skip}</b><span>skipped</span></div>
+     <div><b>${w.saved}</b><span>saved</span></div>
+   </div><pre>${(w.recent||[]).join('\\n')}</pre></div>`).join('');
+}
+load(); setInterval(load, 30000);
+</script></body></html>"""
+
+class Handler(BaseHTTPRequestHandler):
+    workers_cfg = []
+    demo = False
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/api/workers":
+            workers = DEMO_WORKERS if self.demo else [fetch_worker(w) for w in self.workers_cfg]
+            payload = [{**w, "saved": human(w.get("saved_bytes", 0))} for w in workers]
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+        elif self.path in ("/", "/index.html"):
+            body = PAGE.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+        else:
+            self.send_response(404)
+            body = b"not found"
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+def main():
+    ap = argparse.ArgumentParser(description="KirraEncode dashboard")
+    ap.add_argument("--config", default=str(ROOT / "config.json"))
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--demo", action="store_true", help="show sample data")
+    args = ap.parse_args()
+
+    Handler.demo = args.demo
+    cfg_path = Path(args.config)
+    if not args.demo:
+        if not cfg_path.exists():
+            print(f"No config at {cfg_path}. Copy config.example.json to "
+                  f"config.json and edit, or run with --demo.", file=sys.stderr)
+            return 1
+        Handler.workers_cfg = json.loads(cfg_path.read_text())["workers"]
+
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"KirraEncode on http://{args.host}:{args.port}/"
+          f"{' (demo data)' if args.demo else ''}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())
