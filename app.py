@@ -109,22 +109,67 @@ def fetch_worker(w):
 
 _cache = {}
 _cache_lock = threading.Lock()
+_refreshing = set()
 
-def cached_cmd(cmd, ttl):
-    """Run a shell command printing JSON, cached ttl seconds (light polling)."""
-    now = time.time()
-    with _cache_lock:
-        hit = _cache.get(cmd)
-        if hit and now - hit[0] < ttl:
-            return hit[1]
+def _refresh_cmd(cmd):
     try:
         out = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=60)
         data = json.loads(out.stdout) if out.returncode == 0 else None
     except Exception:  # noqa: BLE001
         data = None
     with _cache_lock:
-        _cache[cmd] = (now, data)
-    return data
+        if data is not None or cmd not in _cache:
+            _cache[cmd] = (time.time(), data)
+        _refreshing.discard(cmd)
+
+def cached_cmd(cmd, ttl):
+    """JSON command result, stale-while-revalidate: NEVER blocks a request.
+
+    Progress counts walk big SMB trees and swap status goes over SSH, so
+    running them inline made /api/workers take 5-20s+ and the page sat on
+    "Loading". Return the last known value instantly and refresh in a
+    background thread when it is older than ttl."""
+    now = time.time()
+    with _cache_lock:
+        hit = _cache.get(cmd)
+        stale = hit is None or now - hit[0] >= ttl
+        if stale and cmd not in _refreshing:
+            _refreshing.add(cmd)
+            threading.Thread(target=_refresh_cmd, args=(cmd,), daemon=True).start()
+    return hit[1] if hit else None
+
+_workers_cache = {"ts": 0, "payload": None}
+_workers_lock = threading.Lock()
+
+def refresh_workers():
+    """Fetch all worker logs in parallel and cache the payload."""
+    from concurrent.futures import ThreadPoolExecutor
+    cfg = Handler.workers_cfg
+    with ThreadPoolExecutor(max_workers=max(1, len(cfg))) as ex:
+        workers = list(ex.map(fetch_worker, cfg))
+    payload = [{**w, "saved": human(w.get("saved_bytes", 0))} for w in workers]
+    with _workers_lock:
+        _workers_cache["ts"] = time.time()
+        _workers_cache["payload"] = payload
+    return payload
+
+def workers_payload():
+    """Cached workers, instant. Placeholder cards until first refresh lands."""
+    with _workers_lock:
+        payload = _workers_cache["payload"]
+    if payload is not None:
+        return payload
+    return [{**public_worker(w, {"status": "loading", "current": None,
+             "done": 0, "fail": 0, "skip": 0, "saved_bytes": 0, "recent": []}),
+             "saved": human(0)} for w in Handler.workers_cfg]
+
+def _workers_loop():
+    while True:
+        try:
+            refresh_workers()
+        except Exception:  # noqa: BLE001 - keep serving stale cache
+            pass
+        time.sleep(10)
 
 def enrich_progress(w, info):
     if w.get("progress_cmd"):
@@ -232,8 +277,8 @@ function bars(w){
   }
   return h;
 }
-async function load(){
-  const r = await fetch('/api/workers'); const data = await r.json();
+const INITIAL = /*__INITIAL__*/null;
+function render(data){
   document.getElementById('when').textContent = 'updated ' + new Date().toLocaleTimeString();
   document.getElementById('grid').innerHTML = data.map((w,i) => `
    <div class="card"><h2>${esc(w.name)}</h2><div class="status">${esc(w.status)}</div>
@@ -246,7 +291,14 @@ async function load(){
      <div><b>${esc(w.saved)}</b><span>saved</span></div>
    </div>
    ${(w.controls&&w.controls.length)?`<div class="controls">${w.controls.map(a=>`<button onclick="control(${i},'${a}',this)">${a[0].toUpperCase()+a.slice(1)}</button>`).join('')}</div>`:''}
-   <pre>${esc((w.recent||[]).join('\n'))}</pre></div>`).join('');
+   <pre>${esc((w.recent||[]).join('\\n'))}</pre></div>`).join('');
+}
+let loading = false;
+async function load(){
+  if(loading) return; loading = true;
+  try{
+  const r = await fetch('/api/workers', {signal: AbortSignal.timeout(10000)});
+  render(await r.json());
   try{
     const sr = await fetch('/api/swap'); const sw = await sr.json();
     const trees = sw.trees || {};
@@ -259,6 +311,11 @@ async function load(){
         <div class="barlabel">${esc(v.detail||'')}${v.holding_bytes!=null?' &middot; holding '+fmtBytes(v.holding_bytes):''}${v.updated?' &middot; '+esc(v.updated):''}</div></div>`;}).join('')
       : '';
   }catch(e){ document.getElementById('swap').innerHTML=''; }
+  }catch(e){
+    const g = document.getElementById('grid');
+    if(g.textContent.includes('Loading'))
+      g.innerHTML = '<div class="card">Could not load workers (' + esc(e.message) + '). Retrying automatically&hellip;</div>';
+  }finally{ loading = false; }
 }
 async function control(i, action, btn){
   if(!confirm(action + ' this worker?')) return;
@@ -270,7 +327,8 @@ async function control(i, action, btn){
   }catch(e){ alert('Request failed: ' + e); }
   load();
 }
-load(); setInterval(load, 30000);
+if(INITIAL) render(INITIAL);
+load(); setTimeout(load, 4000); setTimeout(load, 10000); setInterval(load, 20000);
 </script></body></html>"""
 
 class Handler(BaseHTTPRequestHandler):
@@ -312,8 +370,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
         elif self.path == "/api/workers":
-            workers = DEMO_WORKERS if self.demo else [fetch_worker(w) for w in self.workers_cfg]
-            payload = [{**w, "saved": human(w.get("saved_bytes", 0))} for w in workers]
+            if self.demo:
+                payload = [{**w, "saved": human(w.get("saved_bytes", 0))}
+                           for w in DEMO_WORKERS]
+            else:
+                payload = workers_payload()
             body = json.dumps(payload).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -327,7 +388,15 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_response(404); body = b"not found"
         elif self.path in ("/", "/index.html"):
-            body = PAGE.encode()
+            # Server-render first paint: embed cached workers so cards show
+            # instantly even before the first /api/workers fetch returns.
+            if self.demo:
+                initial = [{**w, "saved": human(w.get("saved_bytes", 0))}
+                           for w in DEMO_WORKERS]
+            else:
+                initial = workers_payload()
+            body = PAGE.replace("/*__INITIAL__*/null",
+                json.dumps(initial).replace("</", "<\\/")).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
         else:
@@ -356,7 +425,17 @@ def main():
         Handler.workers_cfg = cfg["workers"]
         Handler.swap_status_cmd = cfg.get("swap_status_cmd")
 
+    if not args.demo:
+        # Pre-warm slow progress/swap counts in background so bars appear
+        # on an early refresh; requests never wait for them.
+        for w in Handler.workers_cfg:
+            if w.get("progress_cmd"):
+                cached_cmd(w["progress_cmd"], 180)
+        if Handler.swap_status_cmd:
+            cached_cmd(Handler.swap_status_cmd, 60)
+        threading.Thread(target=_workers_loop, daemon=True).start()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
+    server.daemon_threads = True
     print(f"KirraEncode on http://{args.host}:{args.port}/"
           f"{' (demo data)' if args.demo else ''}")
     try:
