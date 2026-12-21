@@ -113,3 +113,22 @@ Or inside an existing Debian/Ubuntu container: `bash lxc/install-in-lxc.sh`.
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
+
+
+## Progress bars and automated swap
+
+Each worker card shows an overall progress bar (x265 outputs ready out of
+main source files; the rest are already HEVC or skipped extras), the current
+file with elapsed time and temp size, and an animated current-file bar
+(exact per-file % is not knowable from temp growth, so it stays indeterminate
+rather than guessing). Optional per-worker `progress_cmd` in config prints
+JSON `{"total": N, "completed": M, "temp_bytes": B}` (see
+`scripts/progress-count.py`); results are cached for 3 minutes.
+
+With a top-level `swap_status_cmd` printing the watcher's status JSON, the
+dashboard also shows a "Swap into library" section per tree
+(pending / swapping / done, holding size). The watcher
+(`swap-watcher.py`, cron every 15 minutes on the VM) swaps a tree only when
+every worker owning it finished naturally (ALL-DONE in log, process gone):
+report first, then swap, originals to `_originals-holding`, nothing deleted,
+blocked files untouched, idempotent via its state file.

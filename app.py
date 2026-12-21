@@ -12,7 +12,13 @@ port-forward this dashboard.
 Usage:
   python3 app.py [--config config.json] [--port 8765] [--demo]
 """
-import argparse, json, re, subprocess, sys
+import argparse, json, re, subprocess, sys, threading, time
+from datetime import datetime
+try:
+    from zoneinfo import ZoneInfo
+    LOG_TZ = ZoneInfo('Australia/Melbourne')
+except Exception:  # noqa: BLE001
+    LOG_TZ = None
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -21,21 +27,23 @@ ROOT = Path(__file__).resolve().parent
 DEMO_WORKERS = [
     {"name": "Worker 1 - Priority TV", "host": "demo", "status": "encoding",
      "current": "Example Show/S01E04.mkv", "done": 42, "fail": 0, "skip": 7,
-     "saved_bytes": 18_400_000_000,
+     "saved_bytes": 18_400_000_000, "progress": {"total": 120, "completed": 49, "temp_bytes": 412_000_000}, "current_elapsed_s": 754,
      "recent": ["DONE Example Show/S01E03.mkv", "START Example Show/S01E04.mkv"], "controls": ["stop", "restart"]},
     {"name": "Worker 2 - Other TV", "host": "demo", "status": "encoding",
      "current": "Example Series/S01E02.mkv", "done": 18, "fail": 1, "skip": 3,
-     "saved_bytes": 6_200_000_000,
+     "saved_bytes": 6_200_000_000, "progress": {"total": 640, "completed": 210, "temp_bytes": 96_000_000}, "current_elapsed_s": 301,
      "recent": ["DONE Example Series/S01E01.mkv", "START Example Series/S01E02.mkv"]},
     {"name": "Worker 3 - Movies", "host": "demo", "status": "encoding",
      "current": "Example Movie (2020).mkv", "done": 5, "fail": 0, "skip": 11,
-     "saved_bytes": 4_900_000_000,
+     "saved_bytes": 4_900_000_000, "progress": {"total": 149, "completed": 16, "temp_bytes": 780_000_000}, "current_elapsed_s": 1490,
      "recent": ["SKIP-HEVC Example.Movie.2020.mkv", "START Example Movie (2020).mkv"]},
 ]
 
 def parse_log(text):
     done = fail = skip = saved = 0
     current = None
+    current_started = None
+    current_size = None
     sizes = {}
     recent = []
     for line in text.splitlines():
@@ -45,6 +53,9 @@ def parse_log(text):
             path = re.sub(r"^START \d{4}-\d\d-\d\d \d\d:\d\d:\d\d ", "", line)
             path = re.sub(r" codec=.*$", "", path)
             current = path
+            tm = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", line)
+            current_started = tm.group(1) if tm else None
+            current_size = int(sm.group(1)) if sm else None
             if sm:
                 sizes[path] = int(sm.group(1))
         elif line.startswith("DONE "):
@@ -56,14 +67,18 @@ def parse_log(text):
             if nm and path in sizes:
                 saved += max(0, sizes[path] - int(nm.group(1)))
             if current and path in current:
-                current = None
+                current = None; current_started = None; current_size = None
         elif line.startswith("FAIL"):
             fail += 1
+            if current and current.split("/")[-1] in line:
+                current = None; current_started = None; current_size = None
+        elif line.startswith("RUN-START") or line.startswith("ALL-DONE"):
+            current = None; current_started = None; current_size = None
         elif line.startswith("SKIP"):
             skip += 1
         if line.strip():
             recent.append(line.strip())
-    return {"current": current, "done": done, "fail": fail, "skip": skip,
+    return {"current": current, "current_started": current_started, "current_size": current_size, "done": done, "fail": fail, "skip": skip,
             "saved_bytes": saved, "recent": recent[-8:]}
 
 def public_worker(w, info):
@@ -83,12 +98,53 @@ def fetch_worker(w):
             return public_worker(w, {"status": "unreachable", "current": None,
                     "done": 0, "fail": 0, "skip": 0, "saved_bytes": 0,
                     "recent": [(out.stderr or "log command failed").strip()[-200:]]})
-        info = parse_log(out.stdout)
+        info = enrich_progress(w, parse_log(out.stdout))
         status = "encoding" if info["current"] else "idle / finished"
+        if info.get("current_elapsed_s", 0) > 8 * 3600:
+            status = "stalled? no finish for 8h+ - check worker"
         return public_worker(w, {"status": status, **info})
     except Exception as e:  # noqa: BLE001 - dashboard must not crash
         return public_worker(w, {"status": "error", "current": None, "done": 0,
                 "fail": 0, "skip": 0, "saved_bytes": 0, "recent": [str(e)]})
+
+_cache = {}
+_cache_lock = threading.Lock()
+
+def cached_cmd(cmd, ttl):
+    """Run a shell command printing JSON, cached ttl seconds (light polling)."""
+    now = time.time()
+    with _cache_lock:
+        hit = _cache.get(cmd)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+    try:
+        out = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=60)
+        data = json.loads(out.stdout) if out.returncode == 0 else None
+    except Exception:  # noqa: BLE001
+        data = None
+    with _cache_lock:
+        _cache[cmd] = (now, data)
+    return data
+
+def enrich_progress(w, info):
+    if w.get("progress_cmd"):
+        prog = cached_cmd(w["progress_cmd"], 180)
+        if isinstance(prog, dict):
+            info["progress"] = prog
+    started = info.get("current_started")
+    if started and info.get("current"):
+        try:
+            begun = datetime.strptime(started, "%Y-%m-%d %H:%M:%S")
+            if LOG_TZ:
+                begun = begun.replace(tzinfo=LOG_TZ)
+                info["current_elapsed_s"] = max(0, int(
+                    (datetime.now(LOG_TZ) - begun).total_seconds()))
+            else:
+                info["current_elapsed_s"] = max(0, int(
+                    (datetime.now() - begun).total_seconds()))
+        except ValueError:
+            pass
+    return info
 
 def run_control(index, action):
     if Handler.demo:
@@ -139,26 +195,70 @@ button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:8p
 .controls{display:flex;gap:8px;margin-top:12px}
 .controls button{background:transparent;color:var(--accent);border:1px solid var(--accent);padding:6px 14px}
 .controls button:disabled{opacity:.4;cursor:wait}
+.bar{height:14px;border-radius:7px;background:color-mix(in srgb,currentColor 14%,transparent);overflow:hidden;margin:6px 0 4px}
+.bar>i{display:block;height:100%;background:var(--accent);border-radius:7px;transition:width .6s}
+.bar.indet>i{width:35%;animation:slide 1.6s ease-in-out infinite alternate}
+@keyframes slide{from{margin-left:0}to{margin-left:65%}}
+.barlabel{font-size:.82rem;opacity:.8}
+.swap{margin-top:22px}
+.swap .card{margin-bottom:12px}
 </style></head><body>
 <h1><img src="/icon.webp" alt="" width="44" height="44" style="vertical-align:-10px;border-radius:10px"> KirraEncode</h1>
 <div class="sub">Safe multi-box x265 encoding &middot; originals untouched &middot;
 <span id="when"></span> <button onclick="load()">Refresh</button></div>
 <div class="grid" id="grid">Loading&hellip;</div>
+<div class="swap" id="swap"></div>
 <script>
+const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function fmtDur(s){ if(s==null) return ''; s=+s; const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;
+  return h?`${h}h ${m}m`:m?`${m}m ${x}s`:`${x}s`; }
+function fmtBytes(n){ if(n==null) return ''; const u=['B','KB','MB','GB','TB']; let i=0;
+  while(Math.abs(n)>=1024&&i<4){n/=1024;i++;} return n.toFixed(1)+' '+u[i]; }
+function bars(w){
+  let h='';
+  const p=w.progress;
+  if(p && p.total>0){
+    const pct=Math.min(100, Math.round(100*p.completed/p.total));
+    h+=`<div class="barlabel">Overall: <b>${p.completed} / ${p.total}</b> x265 outputs ready (${pct}%) &middot; rest already HEVC / skipped</div>
+        <div class="bar"><i style="width:${pct}%"></i></div>`;
+  }
+  if(w.current){
+    const bits=[];
+    if(w.current_elapsed_s!=null) bits.push('elapsed '+fmtDur(w.current_elapsed_s));
+    if(p && p.temp_bytes!=null) bits.push('temp '+fmtBytes(p.temp_bytes));
+    if(w.current_size) bits.push('original '+fmtBytes(w.current_size));
+    h+=`<div class="barlabel">Current file${bits.length?' &middot; '+bits.join(' &middot; '):''}</div>
+        <div class="bar indet"><i></i></div>`;
+  }
+  return h;
+}
 async function load(){
   const r = await fetch('/api/workers'); const data = await r.json();
   document.getElementById('when').textContent = 'updated ' + new Date().toLocaleTimeString();
   document.getElementById('grid').innerHTML = data.map((w,i) => `
-   <div class="card"><h2>${w.name}</h2><div class="status">${w.status}</div>
-   <div class="current">${w.current ? 'Encoding: ' + w.current : 'No file in progress'}</div>
+   <div class="card"><h2>${esc(w.name)}</h2><div class="status">${esc(w.status)}</div>
+   <div class="current">${w.current ? 'Encoding: ' + esc(w.current) : 'No file in progress'}</div>
+   ${bars(w)}
    <div class="nums">
      <div><b>${w.done}</b><span>done</span></div>
      <div><b>${w.fail}</b><span>failed</span></div>
      <div><b>${w.skip}</b><span>skipped</span></div>
-     <div><b>${w.saved}</b><span>saved</span></div>
+     <div><b>${esc(w.saved)}</b><span>saved</span></div>
    </div>
    ${(w.controls&&w.controls.length)?`<div class="controls">${w.controls.map(a=>`<button onclick="control(${i},'${a}',this)">${a[0].toUpperCase()+a.slice(1)}</button>`).join('')}</div>`:''}
-   <pre>${(w.recent||[]).join('\\n')}</pre></div>`).join('');
+   <pre>${esc((w.recent||[]).join('\n'))}</pre></div>`).join('');
+  try{
+    const sr = await fetch('/api/swap'); const sw = await sr.json();
+    const trees = sw.trees || {};
+    const names = Object.keys(trees);
+    document.getElementById('swap').innerHTML = names.length ?
+      `<h2>Swap into library</h2>` + names.map(t=>{ const v=trees[t];
+        const pct = v.status==='done' ? 100 : v.status==='swapping' ? 50 : 0;
+        return `<div class="card"><h2>${esc(t)}</h2><div class="status">${esc(v.label||v.status)}</div>
+        <div class="bar"><i style="width:${pct}%"></i></div>
+        <div class="barlabel">${esc(v.detail||'')}${v.holding_bytes!=null?' &middot; holding '+fmtBytes(v.holding_bytes):''}${v.updated?' &middot; '+esc(v.updated):''}</div></div>`;}).join('')
+      : '';
+  }catch(e){ document.getElementById('swap').innerHTML=''; }
 }
 async function control(i, action, btn){
   if(!confirm(action + ' this worker?')) return;
@@ -175,6 +275,7 @@ load(); setInterval(load, 30000);
 
 class Handler(BaseHTTPRequestHandler):
     workers_cfg = []
+    swap_status_cmd = None
     demo = False
 
     def log_message(self, *args):
@@ -198,7 +299,19 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/api/workers":
+        if self.path == "/api/swap":
+            if self.demo:
+                payload = {"trees": {"TV-Series": {"status": "pending",
+                    "label": "Waiting for workers to finish",
+                    "detail": "Originals move to holding, nothing deleted."}}}
+            elif self.swap_status_cmd:
+                payload = cached_cmd(self.swap_status_cmd, 60) or {"trees": {}}
+            else:
+                payload = {"trees": {}}
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+        elif self.path == "/api/workers":
             workers = DEMO_WORKERS if self.demo else [fetch_worker(w) for w in self.workers_cfg]
             payload = [{**w, "saved": human(w.get("saved_bytes", 0))} for w in workers]
             body = json.dumps(payload).encode()
@@ -239,7 +352,9 @@ def main():
             print(f"No config at {cfg_path}. Copy config.example.json to "
                   f"config.json and edit, or run with --demo.", file=sys.stderr)
             return 1
-        Handler.workers_cfg = json.loads(cfg_path.read_text())["workers"]
+        cfg = json.loads(cfg_path.read_text())
+        Handler.workers_cfg = cfg["workers"]
+        Handler.swap_status_cmd = cfg.get("swap_status_cmd")
 
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"KirraEncode on http://{args.host}:{args.port}/"
