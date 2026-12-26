@@ -36,7 +36,7 @@ One command, CasaOS-style — installs Python, downloads KirraEncode to
 `/opt/kirraencode`, creates a systemd service and starts it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/raslmahmud/kirraencode/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/kirraencode/main/install.sh | sudo bash
 ```
 
 Then open `http://<host>:8765/` on your LAN.
@@ -49,7 +49,7 @@ preserves `config.json` and state.
 Manual install:
 
 ```bash
-git clone https://github.com/raslmahmud/kirraencode.git
+git clone https://github.com/KirraSyncAU/kirraencode.git
 cd kirraencode
 cp config.example.json config.json   # edit as needed
 python3 app.py                       # http://localhost:8765/

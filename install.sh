@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # KirraEncode installer for Debian/Ubuntu (CasaOS-style one-liner).
 #
-#   curl -fsSL https://raw.githubusercontent.com/raslmahmud/kirraencode/main/install.sh | sudo bash
-#   curl -fsSL https://raw.githubusercontent.com/raslmahmud/kirraencode/main/install.sh | sudo bash -s -- --with-docker
+#   curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/kirraencode/main/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/kirraencode/main/install.sh | sudo bash -s -- --with-docker
 #
 # Idempotent: safe to re-run to update. Existing config.json/state are kept.
 # ffmpeg and openssh-client are installed for the worker scripts/dashboard SSH checks.
@@ -10,7 +10,7 @@ set -euo pipefail
 
 APP="kirraencode"
 APP_NAME="KirraEncode"
-REPO="raslmahmud/kirraencode"
+REPO="KirraSyncAU/kirraencode"
 PORT="8765"
 BRANCH="${KIRRA_BRANCH:-main}"
 INSTALL_DIR="${KIRRA_INSTALL_DIR:-/opt/$APP}"
